@@ -24,18 +24,25 @@ dataset:
     - "math"
     - "physics"
     - "history"
-    - "geography"
   dev_size: 50
   test_size: 100
   seed: 42
+  reserve_per_subject: 40
+  option_split:
+    four: 0.60   # 60% trimmed to 4 options (gold + 3 distractors)
+    ten: 0.40    # 40% kept at full 10 options (A-J)
 
 routing:
   k_samples: 3
   cheap_temperature: 0.7
   strong_temperature: 0.0
-  max_tokens: 512
+  max_tokens_cheap: 1536
+  max_tokens_strong: 1536
 
 analysis:
   bootstrap_samples: 10000
   random_router_trials: 1000
   seed: 42
+
+eval:
+  max_backfill_per_question: 5

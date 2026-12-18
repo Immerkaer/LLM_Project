@@ -1,0 +1,37 @@
+{
+  "split": "test",
+  "total_rows": 100,
+  "n": 99,
+  "replaced_via_backfill": 1,
+  "filtered_content_policy_cheap": 0,
+  "filtered_content_policy_strong": 0,
+  "truncation": {
+    "cheap_calls_at_cap": 0,
+    "cheap_calls_total": 300,
+    "strong_calls_at_cap": 1,
+    "strong_calls_total": 100
+  },
+  "latency_mean_s": {
+    "cheap_call": 3.1426514467037654,
+    "strong_call": 2.2018932832322364,
+    "router_per_item": 9.862982088626369
+  },
+  "escalations": 13,
+  "escalation_rate": 0.13131313131313133,
+  "mcnemar_p_router_vs_strong": 0.13057001811573693,
+  "bootstrap_acc_diff_router_minus_strong_95ci": [
+    -0.1010101010101011,
+    0.0
+  ],
+  "bootstrap_cpc_diff_router_minus_strong_95ci": [
+    -0.002367577470551628,
+    -0.001557991728479854
+  ],
+  "routing_2x2": {
+    "useful_upgrades_cheap_wrong_esc_strong_right": 6,
+    "both_wrong_after_escalation": 1,
+    "missed_errors_cheap_wrong_no_esc": 15,
+    "unnecessary_upgrades_cheap_right_esc": 6,
+    "correctly_kept_cheap_right_no_esc": 71
+  }
+}

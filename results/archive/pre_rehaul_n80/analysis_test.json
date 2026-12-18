@@ -1,0 +1,25 @@
+{
+  "split": "test",
+  "total_rows": 100,
+  "n": 80,
+  "filtered_content_policy_cheap": 3,
+  "filtered_content_policy_strong": 0,
+  "escalations": 22,
+  "escalation_rate": 0.275,
+  "mcnemar_p_router_vs_strong": 0.18242243945173198,
+  "bootstrap_acc_diff_router_minus_strong_95ci": [
+    -0.13749999999999996,
+    0.012499999999999956
+  ],
+  "bootstrap_cpc_diff_router_minus_strong_95ci": [
+    -0.0018649455764846142,
+    -0.0008723605050185561
+  ],
+  "routing_2x2": {
+    "useful_upgrades_cheap_wrong_esc_strong_right": 9,
+    "both_wrong_after_escalation": 7,
+    "missed_errors_cheap_wrong_no_esc": 14,
+    "unnecessary_upgrades_cheap_right_esc": 6,
+    "correctly_kept_cheap_right_no_esc": 44
+  }
+}
