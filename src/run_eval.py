@@ -3,12 +3,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import time
 from pathlib import Path
 from typing import Any
 import yaml
-from openai import OpenAI
+from openai import APIStatusError, APITimeoutError, BadRequestError, OpenAI, RateLimitError
 
 ANSWER_RE = re.compile(r"Final Answer:\s*\(?([A-J])\)?", re.IGNORECASE)
 
@@ -42,6 +43,15 @@ def format_prompt(item: dict[str, Any]) -> str:
     return f"Question: {item['question']}\n\nOptions:\n{opts}"
 
 
+def is_content_policy_error(exc: BadRequestError) -> bool:
+    msg = str(exc).lower()
+    return (
+        "contentpolicyviolationerror" in msg
+        or "content management policy" in msg
+        or "responsibleaipolicyviolation" in msg
+    )
+
+
 def call_chat(
     client: OpenAI,
     model: str,
@@ -49,29 +59,44 @@ def call_chat(
     user_prompt: str,
     temperature: float,
     max_tokens: int,
+    max_retries: int = 8,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
-    resp = client.chat.completions.create(
-        model=model,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    )
-    latency_s = time.perf_counter() - t0
-    content = resp.choices[0].message.content or ""
-    usage = resp.usage
-    return {
-        "model": model,
-        "temperature": temperature,
-        "content": content,
-        "parsed": extract_letter(content),
-        "prompt_tokens": usage.prompt_tokens if usage else 0,
-        "completion_tokens": usage.completion_tokens if usage else 0,
-        "latency_s": latency_s,
-    }
+    for attempt in range(max_retries):
+        try:
+            resp = client.chat.completions.create(
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            )
+            latency_s = time.perf_counter() - t0
+            content = resp.choices[0].message.content or ""
+            usage = resp.usage
+            return {
+                "model": model,
+                "temperature": temperature,
+                "content": content,
+                "parsed": extract_letter(content),
+                "prompt_tokens": usage.prompt_tokens if usage else 0,
+                "completion_tokens": usage.completion_tokens if usage else 0,
+                "latency_s": latency_s,
+            }
+        except (RateLimitError, APITimeoutError) as exc:
+            if attempt == max_retries - 1:
+                raise
+            delay = min(60.0, (2 ** attempt) * 1.5 + random.uniform(0.5, 2.0))
+            print(f"[retry {attempt + 1}/{max_retries}] {model} {type(exc).__name__}; sleeping {delay:.1f}s", flush=True)
+            time.sleep(delay)
+        except APIStatusError as exc:
+            if exc.status_code not in (429, 500, 502, 503, 504) or attempt == max_retries - 1:
+                raise
+            delay = min(60.0, (2 ** attempt) * 1.5 + random.uniform(0.5, 2.0))
+            print(f"[retry {attempt + 1}/{max_retries}] {model} HTTP {exc.status_code}; sleeping {delay:.1f}s", flush=True)
+            time.sleep(delay)
 
 
 def load_done_ids(out_path: Path) -> set[str]:
@@ -116,13 +141,14 @@ def main() -> None:
 
     auth_header_env = api_cfg.get("auth_header_env", "SCHOOL_API_AUTH_HEADER")
     auth_header = os.environ.get(auth_header_env, "Authorization").strip()
-    default_headers = {"api-key": api_key} if auth_header.lower() == "api-key" else None
+    default_headers = {auth_header: api_key} if auth_header.lower() != "authorization" else None
 
     client = OpenAI(
         base_url=base_url,
-        api_key=api_key,
+        api_key="unused" if default_headers else api_key,
         default_headers=default_headers,
         timeout=float(api_cfg.get("timeout_s", 60)),
+        max_retries=0,
     )
 
     data_path = Path("data/dev_50.jsonl" if args.split == "dev" else "data/test_100.jsonl")
@@ -147,37 +173,86 @@ def main() -> None:
     written = 0
     with out_path.open(mode, encoding="utf-8") as out_f:
         for item in items:
-            if item["id"] in done_ids:
+            item_id = item["id"]
+            if item_id in done_ids:
                 continue
 
             user_prompt = format_prompt(item)
             gold = item["answer"]
 
             # 1. Cheap k-sample self-consistency (all calls billed)
-            cheap_calls = [
-                call_chat(client, cheap_model, system_prompt, user_prompt, t_cheap, max_tokens)
-                for _ in range(k)
-            ]
+            cheap_calls: list[dict[str, Any]] = []
+            filtered_exc: BadRequestError | None = None
+            for _ in range(k):
+                try:
+                    cheap_calls.append(
+                        call_chat(client, cheap_model, system_prompt, user_prompt, t_cheap, max_tokens)
+                    )
+                except BadRequestError as exc:
+                    if is_content_policy_error(exc):
+                        filtered_exc = exc
+                        break
+                    raise
+
+            if filtered_exc is not None:
+                record = {
+                    "id": item_id,
+                    "subject": item["subject"],
+                    "run_tag": args.run_tag,
+                    "gold": gold,
+                    "status": "filtered_content_policy",
+                    "error": str(filtered_exc),
+                    "cheap_calls": cheap_calls,
+                    "cheap_preds": [c["parsed"] for c in cheap_calls],
+                    "unanimous": False,
+                    "escalated": False,
+                    "strong_call": None,
+                    "predictions": {
+                        "always_cheap_t0_proxy": None,
+                        "always_strong": None,
+                        "router": None,
+                    },
+                    "correct": {
+                        "always_cheap_t0_proxy": None,
+                        "always_strong": None,
+                        "router": None,
+                    },
+                }
+                out_f.write(json.dumps(record, ensure_ascii=False) + "\n")
+                out_f.flush()
+                written += 1
+                done_count = len(done_ids) + written
+                print(f"[{args.split}] {done_count}/{len(items)} done (id={item_id}, filtered)", flush=True)
+                continue
+
             parsed_cheap = [c["parsed"] for c in cheap_calls]
             unanimous = len(set(parsed_cheap)) == 1 and parsed_cheap[0] is not None
             escalated = not unanimous
 
             # 2. Strong call: either for router escalation, or always for paired baseline
             strong_call: dict[str, Any] | None = None
+            strong_filtered = False
             if escalated or not args.skip_strong_baseline:
-                strong_call = call_chat(
-                    client, strong_model, system_prompt, user_prompt, t_strong, max_tokens
-                )
+                try:
+                    strong_call = call_chat(
+                        client, strong_model, system_prompt, user_prompt, t_strong, max_tokens
+                    )
+                except BadRequestError as exc:
+                    if is_content_policy_error(exc):
+                        strong_filtered = True
+                    else:
+                        raise
 
             cheap_pred = parsed_cheap[0]
             router_pred = strong_call["parsed"] if (escalated and strong_call) else cheap_pred
             strong_pred = strong_call["parsed"] if strong_call else None
 
             record = {
-                "id": item["id"],
+                "id": item_id,
                 "subject": item["subject"],
                 "run_tag": args.run_tag,
                 "gold": gold,
+                "status": "filtered_content_policy_strong" if strong_filtered else "ok",
                 "cheap_calls": cheap_calls,
                 "cheap_preds": parsed_cheap,
                 "unanimous": unanimous,
@@ -197,6 +272,8 @@ def main() -> None:
             out_f.write(json.dumps(record, ensure_ascii=False) + "\n")
             out_f.flush()
             written += 1
+            done_count = len(done_ids) + written
+            print(f"[{args.split}] {done_count}/{len(items)} done (id={item_id}, esc={escalated})", flush=True)
 
     print(f"Wrote {written} new records (skipped {len(done_ids)}) to {out_path}")
 
