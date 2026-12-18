@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from pathlib import Path
+from typing import Any
+import numpy as np
+import pandas as pd
+from scipy.stats import chi2
+import yaml
+
+
+def wilson_ci(k: int, n: int, z: float = 1.959963984540054) -> tuple[float, float]:
+    if n == 0:
+        return (0.0, 0.0)
+    p = k / n
+    denom = 1.0 + z * z / n
+    center = (p + z * z / (2.0 * n)) / denom
+    half = (z * math.sqrt((p * (1.0 - p) + z * z / (4.0 * n)) / n)) / denom
+    return (max(0.0, center - half), min(1.0, center + half))
+
+
+def call_cost_usd(call: dict[str, Any], pricing: dict[str, dict[str, float]]) -> float:
+    model = call["model"]
+    rates = pricing.get(model)
+    if not rates:
+        return 0.0
+    return (
+        call.get("prompt_tokens", 0) * rates["input"]
+        + call.get("completion_tokens", 0) * rates["output"]
+    ) / 1_000_000.0
+
+
+def mcnemar_exact_mid_p(a_correct: np.ndarray, b_correct: np.ndarray) -> float:
+    # b = A right & B wrong; c = A wrong & B right
+    b = int(np.sum(a_correct & ~b_correct))
+    c = int(np.sum(~a_correct & b_correct))
+    if b + c == 0:
+        return 1.0
+    stat = ((abs(b - c) - 1) ** 2) / (b + c)
+    return float(chi2.sf(stat, df=1))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--split", choices=["dev", "test"], default="test")
+    args = parser.parse_args()
+
+    cfg = yaml.safe_load(Path("config.yaml").read_text())
+    pricing = cfg["pricing_usd_per_1m"]
+    rng = np.random.default_rng(cfg["analysis"]["seed"])
+    n_boot = int(cfg["analysis"]["bootstrap_samples"])
+    n_rand = int(cfg["analysis"]["random_router_trials"])
+
+    log_path = Path(f"results/raw_logs_{args.split}.jsonl")
+    records = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+    n = len(records)
+
+    cheap_acc = np.array([int(r["correct"]["always_cheap_t0_proxy"]) for r in records], dtype=bool)
+    strong_acc = np.array([int(r["correct"]["always_strong"]) for r in records], dtype=bool)
+    router_acc = np.array([int(r["correct"]["router"]) for r in records], dtype=bool)
+    escalated = np.array([int(r["escalated"]) for r in records], dtype=bool)
+
+    cheap_cost = np.array([call_cost_usd(r["cheap_calls"][0], pricing) for r in records])
+    strong_cost = np.array([call_cost_usd(r["strong_call"], pricing) for r in records])
+    router_cost = np.array(
+        [
+            sum(call_cost_usd(c, pricing) for c in r["cheap_calls"])
+            + (call_cost_usd(r["strong_call"], pricing) if r["escalated"] else 0.0)
+            for r in records
+        ]
+    )
+
+    # Matched random upgrade baseline (same count M as router)
+    m_upgrades = int(escalated.sum())
+    rand_accs = []
+    rand_costs = []
+    for _ in range(n_rand):
+        idx = rng.choice(n, size=m_upgrades, replace=False)
+        rand_mask = np.zeros(n, dtype=bool)
+        rand_mask[idx] = True
+        r_acc = np.where(rand_mask, strong_acc, cheap_acc)
+        r_cost = np.array(
+            [
+                sum(call_cost_usd(c, pricing) for c in records[i]["cheap_calls"])
+                + (strong_cost[i] if rand_mask[i] else 0.0)
+                for i in range(n)
+            ]
+        )
+        rand_accs.append(r_acc.mean())
+        rand_costs.append(r_cost.sum() / max(1, int(r_acc.sum())))
+
+    # Paired bootstrap for router vs strong deltas
+    boot_acc_diff = []
+    boot_cpc_diff = []
+    for _ in range(n_boot):
+        samp = rng.integers(0, n, size=n)
+        r_correct = int(router_acc[samp].sum())
+        s_correct = int(strong_acc[samp].sum())
+        boot_acc_diff.append(router_acc[samp].mean() - strong_acc[samp].mean())
+        r_cpc = router_cost[samp].sum() / r_correct if r_correct else np.inf
+        s_cpc = strong_cost[samp].sum() / s_correct if s_correct else np.inf
+        if np.isfinite(r_cpc) and np.isfinite(s_cpc):
+            boot_cpc_diff.append(r_cpc - s_cpc)
+
+    rows = []
+    for name, acc, cost in [
+        ("always_cheap_t0_proxy", cheap_acc, cheap_cost),
+        ("always_strong", strong_acc, strong_cost),
+        ("router_k3_unanimous", router_acc, router_cost),
+    ]:
+        lo, hi = wilson_ci(int(acc.sum()), n)
+        correct_cnt = int(acc.sum())
+        total_usd = float(cost.sum())
+        cpc = total_usd / correct_cnt if correct_cnt else float("inf")
+        rows.append(
+            {
+                "method": name,
+                "n": n,
+                "correct": correct_cnt,
+                "acc": acc.mean(),
+                "wilson_95_lo": lo,
+                "wilson_95_hi": hi,
+                "total_usd": total_usd,
+                "cost_per_correct_usd": cpc,
+            }
+        )
+
+    rows.append(
+        {
+            "method": f"random_matched_M{m_upgrades}",
+            "n": n,
+            "correct": float(np.mean(rand_accs) * n),
+            "acc": float(np.mean(rand_accs)),
+            "wilson_95_lo": float(np.percentile(rand_accs, 2.5)),
+            "wilson_95_hi": float(np.percentile(rand_accs, 97.5)),
+            "total_usd": float("nan"),
+            "cost_per_correct_usd": float(np.mean(rand_costs)),
+        }
+    )
+
+    df = pd.DataFrame(rows)
+    out_csv = Path(f"results/summary_{args.split}.csv")
+    df.to_csv(out_csv, index=False)
+
+    # 2x2 routing confusion matrix (cheap correctness vs escalation)
+    useful_upgrades = int((~cheap_acc & escalated & strong_acc).sum())
+    both_wrong_after_esc = int((~cheap_acc & escalated & ~strong_acc).sum())
+    missed_errors = int((~cheap_acc & ~escalated).sum())
+    unnecessary_upgrades = int((cheap_acc & escalated).sum())
+    correctly_kept = int((cheap_acc & ~escalated).sum())
+
+    summary = {
+        "split": args.split,
+        "n": n,
+        "escalations": m_upgrades,
+        "escalation_rate": m_upgrades / n if n else 0.0,
+        "mcnemar_p_router_vs_strong": mcnemar_exact_mid_p(router_acc, strong_acc),
+        "bootstrap_acc_diff_router_minus_strong_95ci": [
+            float(np.percentile(boot_acc_diff, 2.5)),
+            float(np.percentile(boot_acc_diff, 97.5)),
+        ],
+        "bootstrap_cpc_diff_router_minus_strong_95ci": [
+            float(np.percentile(boot_cpc_diff, 2.5)),
+            float(np.percentile(boot_cpc_diff, 97.5)),
+        ],
+        "routing_2x2": {
+            "useful_upgrades_cheap_wrong_esc_strong_right": useful_upgrades,
+            "both_wrong_after_escalation": both_wrong_after_esc,
+            "missed_errors_cheap_wrong_no_esc": missed_errors,
+            "unnecessary_upgrades_cheap_right_esc": unnecessary_upgrades,
+            "correctly_kept_cheap_right_no_esc": correctly_kept,
+        },
+    }
+    Path(f"results/analysis_{args.split}.json").write_text(json.dumps(summary, indent=2))
+    print(df.to_string(index=False))
+    print("\nRouting breakdown:", json.dumps(summary["routing_2x2"], indent=2))
+    print(f"McNemar p (router vs strong): {summary['mcnemar_p_router_vs_strong']:.4g}")
+
+
+if __name__ == "__main__":
+    main()

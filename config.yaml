@@ -1,6 +1,7 @@
 api:
   base_url_env: "SCHOOL_API_BASE_URL"
   api_key_env: "SCHOOL_API_KEY"
+  auth_header_env: "SCHOOL_API_AUTH_HEADER"
   timeout_s: 60
 
 models:

@@ -1,0 +1,22 @@
+# Secrets & local env
+.env
+*.pem
+*.key
+
+# Python & virtualenvs
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Generated evaluation logs, caches, and plots (keep code/config/prompts clean)
+results/*.jsonl
+results/*.csv
+results/*.json
+results/*.png
+
+# OS / editor artifacts
+.DS_Store
+.vscode/
+.idea/
