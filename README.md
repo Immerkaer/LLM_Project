@@ -56,15 +56,15 @@ chmod +x scripts/*.sh
 
 ### Configure API credentials
 
-`setup.sh` copies `.env.example` to `.env` if one does not already exist. Open `.env` and add your personal student API key and proxy URL:
+`setup.sh` copies `.env.example` to `.env` if one does not already exist. Open `.env` and add a personal student API key and proxy URL:
 
 ```env
-SCHOOL_API_BASE_URL=https://your-school-proxy.example.com/v1
-SCHOOL_API_KEY=paste-your-personal-student-key-here
+SCHOOL_API_BASE_URL=https://school-proxy.example.com/v1
+SCHOOL_API_KEY=paste-a-personal-student-key-here
 SCHOOL_API_AUTH_HEADER=api-key
 ```
 
-> **Security note:** `.env` is listed in `.gitignore`. Never commit API keys or include `.env` in your final submission archive.
+> **Security note:** `.env` is listed in `.gitignore`. Never commit API keys or include `.env` in a public archive.
 
 ## 2. Build the Dataset
 
@@ -89,7 +89,7 @@ Both splits are generated deterministically from `TIGER-Lab/MMLU-Pro` (`seed=42`
 
 ### Smoke test on `dev` (saves credits)
 
-Test your API key, prompt formatting, and regex extraction on 3 development questions without running the full `gpt-4o` baseline (writes `results/raw_logs_dev_smoke.jsonl`):
+Test the API key, prompt formatting, and regex extraction on 3 development questions without running the full `gpt-4o` baseline (writes `results/raw_logs_dev_smoke.jsonl`):
 
 ```bash
 ./scripts/smoke_test.sh
@@ -125,7 +125,7 @@ This prints and saves:
 
 ## 5. Reproducibility Notes
 
-If you want to keep a separate labeled run (for example, comparing two API keys or model pairs), pass an optional generic run tag to both `run_eval.sh` and `analyze.sh`:
+To keep a separate labeled run (for example, comparing two API keys or model pairs), pass an optional generic run tag to both `run_eval.sh` and `analyze.sh`:
 
 ```bash
 ./scripts/run_eval.sh test <run_tag>
