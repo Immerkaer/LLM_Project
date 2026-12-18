@@ -1,0 +1,7 @@
+openai>=1.50.0
+pyyaml>=6.0
+datasets>=3.0.0
+numpy>=1.26.0
+scipy>=1.13.0
+pandas>=2.2.0
+matplotlib>=3.9.0

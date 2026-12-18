@@ -1,0 +1,40 @@
+api:
+  base_url_env: "SCHOOL_API_BASE_URL"
+  api_key_env: "SCHOOL_API_KEY"
+  timeout_s: 60
+
+models:
+  cheap: "gpt-4o-mini"
+  strong: "gpt-4o"
+
+# Estimated list prices (USD per 1M tokens) for comparable cost-per-correct reporting
+pricing_usd_per_1m:
+  gpt-4o-mini:
+    input: 0.15
+    output: 0.60
+  gpt-4o:
+    input: 2.50
+    output: 10.00
+
+dataset:
+  name: "TIGER-Lab/MMLU-Pro"
+  split: "test"
+  subjects:
+    - "math"
+    - "physics"
+    - "history"
+    - "geography"
+  dev_size: 50
+  test_size: 100
+  seed: 42
+
+routing:
+  k_samples: 3
+  cheap_temperature: 0.7
+  strong_temperature: 0.0
+  max_tokens: 512
+
+analysis:
+  bootstrap_samples: 10000
+  random_router_trials: 1000
+  seed: 42

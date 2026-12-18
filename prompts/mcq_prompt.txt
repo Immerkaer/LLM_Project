@@ -1,0 +1,2 @@
+Solve the multiple-choice question carefully. Show brief reasoning, then end with exactly one line in this format:
+Final Answer: <LETTER>
