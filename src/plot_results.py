@@ -43,15 +43,30 @@ def generate_overview_plot(
         "Missed\nErrors",
         "Both Wrong\n(Esc.)",
     ]
-    vals = [
-        r2x2["useful_upgrades_cheap_wrong_esc_strong_right"],
-        r2x2["unnecessary_upgrades_cheap_right_esc"],
-        r2x2["missed_errors_cheap_wrong_no_esc"],
-        r2x2["both_wrong_after_escalation"],
-    ]
-    ax2.bar(labels, vals, color=["#4C78A8", "#EECA3B", "#E45756", "#9D755D"])
+    useful_val = r2x2.get(
+        "useful_upgrades_cheap_wrong_esc_router_right",
+        r2x2.get("useful_upgrades_cheap_wrong_esc_strong_right", 0),
+    )
+    unnec_right = r2x2.get("unnecessary_upgrades_cheap_right_esc_router_right", 0)
+    unnec_wrong = r2x2.get("unnecessary_upgrades_cheap_right_esc_router_wrong", 0)
+    if (unnec_right + unnec_wrong) == 0 and "unnecessary_upgrades_cheap_right_esc" in r2x2:
+        unnec_right = r2x2["unnecessary_upgrades_cheap_right_esc"]
+    missed_val = r2x2.get("missed_errors_cheap_wrong_no_esc", 0)
+    both_wrong_val = r2x2.get("both_wrong_after_escalation", 0)
+
+    x = np.arange(len(labels))
+    ax2.bar(
+        [0, 2, 3],
+        [useful_val, missed_val, both_wrong_val],
+        color=["#4C78A8", "#E45756", "#9D755D"],
+    )
+    ax2.bar(1, unnec_right, color="#EECA3B", label="Unnec. Esc. (Router Right)")
+    ax2.bar(1, unnec_wrong, bottom=unnec_right, color="#F58518", label="Unnec. Esc. (Router Wrong)")
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(labels)
     ax2.set_ylabel("Questions")
     ax2.set_title(f"Routing Breakdown ({meta['escalations']}/{meta['n']} escalated)")
+    ax2.legend(frameon=False, fontsize=8)
     ax2.grid(axis="y", linestyle="--", alpha=0.35)
 
     fig.tight_layout()
@@ -71,7 +86,15 @@ def generate_plots(
     out_dir: Path,
     meta: dict | None = None,
 ) -> Path:
-    meta_obj = meta if meta is not None else {"n": int(summary_df["n"].iloc[0]) if len(summary_df) else 0, "escalations": 0, "routing_2x2": routing_2x2}
+    meta_obj = (
+        meta
+        if meta is not None
+        else {
+            "n": int(summary_df["n"].iloc[0]) if len(summary_df) else 0,
+            "escalations": 0,
+            "routing_2x2": routing_2x2,
+        }
+    )
     overview_path = generate_overview_plot(split, suffix, summary_df, meta_obj, out_dir)
 
     # Secondary breakdown figure: subject, 4-vs-10 option bucket, and cost-per-correct

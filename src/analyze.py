@@ -286,10 +286,11 @@ def main() -> None:
     bucket_df.to_csv(out_dir / f"breakdown_bucket_{args.split}{suffix}.csv", index=False)
 
     routing_2x2 = {
-        "useful_upgrades_cheap_wrong_esc_strong_right": int((~cheap_acc & escalated & strong_acc).sum()),
-        "both_wrong_after_escalation": int((~cheap_acc & escalated & ~strong_acc).sum()),
+        "useful_upgrades_cheap_wrong_esc_router_right": int((~cheap_acc & escalated & router_acc).sum()),
+        "both_wrong_after_escalation": int((~cheap_acc & escalated & ~router_acc).sum()),
         "missed_errors_cheap_wrong_no_esc": int((~cheap_acc & ~escalated).sum()),
-        "unnecessary_upgrades_cheap_right_esc": int((cheap_acc & escalated).sum()),
+        "unnecessary_upgrades_cheap_right_esc_router_right": int((cheap_acc & escalated & router_acc).sum()),
+        "unnecessary_upgrades_cheap_right_esc_router_wrong": int((cheap_acc & escalated & ~router_acc).sum()),
         "correctly_kept_cheap_right_no_esc": int((cheap_acc & ~escalated).sum()),
     }
 

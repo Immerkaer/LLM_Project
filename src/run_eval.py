@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-from operator import call
 import os
 import random
 import re
@@ -10,7 +9,6 @@ import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
-from xmlrpc import client
 import yaml
 from openai import APIStatusError, APITimeoutError, BadRequestError, OpenAI, RateLimitError
 
@@ -444,12 +442,17 @@ def main() -> None:
                     + "\n"
                 )
                 audit_f.flush()
-                # ... keep your existing attempts / pop_reserve_candidate / replacement logic below ...
 
                 attempts += 1
-                cand = pop_reserve_candidate(reserve_by_subj, item["subject"], item.get("option_bucket"), used_ids)
+                cand, replace_scope = pop_reserve_candidate(
+                    reserve_by_subj,
+                    item["subject"],
+                    item.get("option_bucket"),
+                    used_ids,
+                )
                 if attempts > max_backfill or cand is None:
                     record["status"] = "filtered_exhausted"
+                    record["replace_scope"] = replace_scope
                     out_f.write(json.dumps(record, ensure_ascii=False) + "\n")
                     out_f.flush()
                     written += 1
@@ -467,6 +470,7 @@ def main() -> None:
                     "num_options": n_opts,
                     "option_bucket": item.get("option_bucket", "ten"),
                     "answer": gold_letter,
+                    "replace_scope": replace_scope,
                 }
 
     print(f"Wrote {written} new records (skipped {len(done_ids)}) to {out_path}")
