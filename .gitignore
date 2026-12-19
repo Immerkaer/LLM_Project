@@ -11,10 +11,7 @@ __pycache__/
 venv/
 
 # Generated evaluation logs, caches, and plots (keep code/config/prompts clean)
-results/*.jsonl
-results/*.csv
-results/*.json
-results/*.png
+results/
 
 # OS / editor artifacts
 .DS_Store
