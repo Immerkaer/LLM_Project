@@ -62,11 +62,17 @@ def build_group_breakdown(records: list[dict[str, Any]], key: str, pricing: dict
     for grp, recs in sorted(groups.items()):
         n_g = len(recs)
         c_acc = np.array([bool(r["correct"]["always_cheap_t0_proxy"]) for r in recs], dtype=bool)
-        s_acc = np.array([bool(r["correct"]["always_strong"]) for r in recs], dtype=bool)
         r_acc = np.array([bool(r["correct"]["router"]) for r in recs], dtype=bool)
         esc = np.array([bool(r.get("escalated", False)) for r in recs], dtype=bool)
         unanimous = np.array([bool(r.get("unanimous", False)) for r in recs], dtype=bool)
         conf_wrong = int((unanimous & ~c_acc).sum())
+
+        s_vals = [
+            r["correct"]["always_strong"]
+            for r in recs
+            if r.get("correct", {}).get("always_strong") is not None
+        ]
+        s_acc = np.array([bool(v) for v in s_vals], dtype=bool)
 
         r_cost = sum(
             sum(call_cost_usd(c, pricing) for c in r["cheap_calls"])
@@ -80,7 +86,7 @@ def build_group_breakdown(records: list[dict[str, Any]], key: str, pricing: dict
             "n": n_g,
             "cheap_acc": float(c_acc.mean()) if n_g else 0.0,
             "router_acc": float(r_acc.mean()) if n_g else 0.0,
-            "strong_acc": float(s_acc.mean()) if n_g else 0.0,
+            "strong_acc": float(s_acc.mean()) if len(s_acc) else 0.0,
             "escalation_rate": float(esc.mean()) if n_g else 0.0,
             "confident_cheap_failures": conf_wrong,
             "router_usd": float(r_cost),
@@ -116,11 +122,16 @@ def main() -> None:
 
     filtered_cheap = [r for r in records if r.get("status") == "filtered_content_policy"]
     filtered_strong = [r for r in records if r.get("status") == "filtered_content_policy_strong"]
+    filtered_length_truncation = [r for r in records if r.get("status") == "filtered_length_truncation"]
     replaced_count = sum(1 for r in records if r.get("replaced_id"))
 
     valid_records = [
         r for r in records
-        if r.get("status") not in ("filtered_content_policy", "filtered_exhausted")
+        if r.get("status") not in (
+            "filtered_content_policy",
+            "filtered_exhausted",
+            "filtered_length_truncation",
+        )
         and r.get("correct", {}).get("always_cheap_t0_proxy") is not None
         and r.get("correct", {}).get("router") is not None
         and r.get("correct", {}).get("always_strong") is not None
@@ -128,12 +139,13 @@ def main() -> None:
         and len(r.get("cheap_calls") or []) > 0
     ]
 
-    if filtered_cheap or filtered_strong:
+    if filtered_cheap or filtered_strong or filtered_length_truncation:
         print(
-            f"Excluding {len(filtered_cheap)} cheap-filtered and {len(filtered_strong)} strong-filtered "
-            f"rows from paired metrics (using {len(valid_records)}/{total_rows} complete paired rows)."
+            f"Excluding {len(filtered_cheap)} cheap-filtered, {len(filtered_strong)} strong-filtered, "
+            f"and {len(filtered_length_truncation)} length-truncated rows from paired metrics "
+            f"(using {len(valid_records)}/{total_rows} complete paired rows)."
         )
-
+        
     n = len(valid_records)
     cheap_acc = np.array([bool(r["correct"]["always_cheap_t0_proxy"]) for r in valid_records], dtype=bool)
     strong_acc = np.array([bool(r["correct"]["always_strong"]) for r in valid_records], dtype=bool)
@@ -288,6 +300,7 @@ def main() -> None:
         "replaced_via_backfill": replaced_count,
         "filtered_content_policy_cheap": len(filtered_cheap),
         "filtered_content_policy_strong": len(filtered_strong),
+        "filtered_length_truncation": len(filtered_length_truncation),
         "truncation": {
             "cheap_calls_at_cap": cheap_trunc,
             "cheap_calls_total": cheap_calls_total,

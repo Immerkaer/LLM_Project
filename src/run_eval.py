@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from operator import call
 import os
 import random
 import re
@@ -9,6 +10,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+from xmlrpc import client
 import yaml
 from openai import APIStatusError, APITimeoutError, BadRequestError, OpenAI, RateLimitError
 
@@ -163,31 +165,69 @@ def has_invalid_cheap_truncation(record: dict[str, Any], cheap_cap: int) -> tupl
         return True, f"cheap_length_truncation: all {len(cheap_calls)} calls truncated with parsed=None"
     return False, None
 
+def validate_record_strict(
+    record: dict[str, Any],
+    cheap_cap: int,
+    strong_cap: int,
+) -> tuple[bool, str | None]:
+    if record.get("status") != "ok":
+        return False, f"status={record.get('status')}"
+
+    cheap_calls = record.get("cheap_calls") or []
+    if not cheap_calls:
+        return False, "missing_cheap_calls"
+
+    for idx, c in enumerate(cheap_calls):
+        if not isinstance(c, dict):
+            return False, f"invalid_cheap_call_{idx}"
+        if is_call_truncated(c, cheap_cap):
+            return False, f"cheap_truncation_idx_{idx}"
+        if c.get("parsed") is None:
+            return False, f"cheap_unparsed_idx_{idx}"
+
+    strong_call = record.get("strong_call")
+    if not isinstance(strong_call, dict):
+        return False, "missing_strong_call"
+    if is_call_truncated(strong_call, strong_cap):
+        return False, "strong_truncation"
+    if strong_call.get("parsed") is None:
+        return False, "strong_unparsed"
+
+    # Guard against escalations triggered by malformed/missing cheap outputs
+    parsed_cheap = [c.get("parsed") for c in cheap_calls]
+    unanimous = len(set(parsed_cheap)) == 1 and parsed_cheap[0] is not None
+    if bool(record.get("escalated")) != (not unanimous):
+        return False, "escalation_mismatch"
+
+    return True, None
+
 
 def pop_reserve_candidate(
     reserve_by_subj: dict[str, list[dict[str, Any]]],
     subject: str,
     option_bucket: str | None,
     used_ids: set[str],
-) -> dict[str, Any] | None:
-    pool = reserve_by_subj.get(subject)
-    if not pool:
-        return None
-
+    allow_cross_subject: bool = True,
+) -> tuple[dict[str, Any] | None, str]:
+    pool = reserve_by_subj.get(subject) or []
     if option_bucket:
         for idx, cand in enumerate(pool):
             if cand.get("id") not in used_ids and cand.get("option_bucket") == option_bucket:
-                chosen = pool.pop(idx)
-                used_ids.add(chosen["id"])
-                return chosen
-
+                used_ids.add(cand["id"])
+                return pool.pop(idx), "same_subject_bucket"
     for idx, cand in enumerate(pool):
         if cand.get("id") not in used_ids:
-            chosen = pool.pop(idx)
-            used_ids.add(chosen["id"])
-            return chosen
+            used_ids.add(cand["id"])
+            return pool.pop(idx), "same_subject"
 
-    return None
+    if allow_cross_subject:
+        for subj, subj_pool in reserve_by_subj.items():
+            for idx, cand in enumerate(subj_pool):
+                if cand.get("id") not in used_ids:
+                    used_ids.add(cand["id"])
+                    return subj_pool.pop(idx), f"cross_subject:{subj}"
+
+    return None, "exhausted"
 
 
 def evaluate_item(
@@ -211,9 +251,13 @@ def evaluate_item(
     cheap_calls: list[dict[str, Any]] = []
     for _ in range(k):
         try:
-            cheap_calls.append(
-                call_chat(client, cheap_model, system_prompt, user_prompt, t_cheap, max_tokens_cheap)
-            )
+            max_parse_rerolls = 2
+            call = call_chat(client, cheap_model, system_prompt, user_prompt, t_cheap, max_tokens_cheap)
+            rerolls = 0
+            while call["parsed"] is None and call.get("finish_reason") != "length" and rerolls < max_parse_rerolls:
+                rerolls += 1
+                call = call_chat(client, cheap_model, system_prompt, user_prompt, t_cheap, max_tokens_cheap)
+            cheap_calls.append(call)
         except BadRequestError as exc:
             if is_content_policy_error(exc):
                 return (
@@ -375,25 +419,32 @@ def main() -> None:
                     run_tag=args.run_tag,
                     replaced_id=replaced_id,
                 )
-                if err is None:
+
+                is_valid, invalid_reason = validate_record_strict(
+                    record,
+                    cheap_cap=max_tokens_cheap,
+                    strong_cap=max_tokens_strong,
+                )
+                if err is None and is_valid:
                     out_f.write(json.dumps(record, ensure_ascii=False) + "\n")
                     out_f.flush()
                     written += 1
                     print(f"[{args.split}] {len(done_ids) + written}/{len(items)} done (id={record['id']}, esc={record.get('escalated')})", flush=True)
                     break
 
-                reason = "length_truncation" if "length_truncation" in err else "content_policy"
+                reason = err or invalid_reason or "invalid_record"
                 audit_f.write(
                     json.dumps({
                         "id": current_item["id"],
                         "subject": current_item["subject"],
                         "option_bucket": current_item.get("option_bucket"),
                         "reason": reason,
-                        "error": err,
+                        "error": reason,
                     })
                     + "\n"
                 )
                 audit_f.flush()
+                # ... keep your existing attempts / pop_reserve_candidate / replacement logic below ...
 
                 attempts += 1
                 cand = pop_reserve_candidate(reserve_by_subj, item["subject"], item.get("option_bucket"), used_ids)
